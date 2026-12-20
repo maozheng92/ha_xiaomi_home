@@ -456,6 +456,15 @@ urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1m:2:
     - 3000
     - 0.1
     expr: round(src_value/10, 1)
+  prop.2.4:
+    unit: mA
+  prop.4.1:
+    format: float
+    value-range:
+    - 0
+    - 65535
+    - 0.1
+    expr: round(src_value/10, 1)
 urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1md:1:
   prop.2.2:
     format: float
