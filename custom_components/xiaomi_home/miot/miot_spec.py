@@ -1342,7 +1342,12 @@ class MIoTSpecParser:
             cache_result = await self.__cache_get(urn=urn)
             if isinstance(cache_result, dict):
                 _LOGGER.debug('get from cache, %s', urn)
-                return MIoTSpecInstance.load(specs=cache_result)
+                spec_instance = MIoTSpecInstance.load(specs=cache_result)
+                # The cache keeps the conversion from the last rule update.
+                # Apply spec_modify.yaml again so a replaced rule takes
+                # effect on the next start.
+                await self.__apply_spec_modify(spec_instance)
+                return spec_instance
         # Retry three times
         for index in range(3):
             try:
@@ -1391,6 +1396,41 @@ class MIoTSpecParser:
         return await self._storage.save_async(domain=self._DOMAIN,
                                               name=f'{urn}_{self._lang}',
                                               data=data)
+
+    async def __apply_spec_modify(
+            self, spec_instance: MIoTSpecInstance) -> None:
+        """Apply spec_modify.yaml to a spec loaded from cache."""
+        await self._spec_modify.set_spec_async(urn=spec_instance.urn)
+        for service in spec_instance.services:
+            for prop in service.properties:
+                unit = self._spec_modify.get_prop_unit(
+                    siid=service.iid, piid=prop.iid)
+                if unit:
+                    prop.unit = unit
+                expr = self._spec_modify.get_prop_expr(
+                    siid=service.iid, piid=prop.iid)
+                if expr:
+                    prop.expr = expr
+                icon = self._spec_modify.get_prop_icon(
+                    siid=service.iid, piid=prop.iid)
+                if icon:
+                    prop.icon = icon
+                access = self._spec_modify.get_prop_access(
+                    siid=service.iid, piid=prop.iid)
+                if access:
+                    prop.access = access
+                format_ = self._spec_modify.get_prop_format(
+                    siid=service.iid, piid=prop.iid)
+                if format_:
+                    prop.format_ = format_
+                value_range = self._spec_modify.get_prop_value_range(
+                    siid=service.iid, piid=prop.iid)
+                if value_range:
+                    prop.value_range = value_range
+                name = self._spec_modify.get_prop_name(
+                    siid=service.iid, piid=prop.iid)
+                if name:
+                    prop.name = name
 
     async def __get_instance(self, urn: str) -> Optional[dict]:
         return await MIoTHttp.get_json_async(
