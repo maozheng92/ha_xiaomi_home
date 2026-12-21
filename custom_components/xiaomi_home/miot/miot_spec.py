@@ -46,11 +46,12 @@ off Xiaomi or its affiliates' products.
 MIoT-Spec-V2 parser.
 """
 import asyncio
+import logging
+import math
 import os
 import platform
 import time
 from typing import Any, Optional, Type, Union
-import logging
 from slugify import slugify
 
 # pylint: disable=relative-beyond-top-level
@@ -60,6 +61,29 @@ from .miot_error import MIoTSpecError
 from .miot_storage import MIoTStorage
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _align_int_to_range(
+    value: Any, origin: Any, step: Any, low: Any, high: Any
+) -> int:
+    """Snap an integer property onto its spec grid and keep it in range.
+
+    The grid starts at ``origin`` and advances by ``step``. Rounding a value
+    that sits just past either end (a color-temperature slider often does
+    this) would otherwise leave the grid and the device rejects it.
+    """
+    snapped = origin + round((value - origin) / step) * step
+    if snapped < low:
+        steps = math.ceil((low - origin) / step - 1e-9)
+        snapped = origin + steps * step
+    elif snapped > high:
+        steps = math.floor((high - origin) / step + 1e-9)
+        snapped = origin + steps * step
+    if snapped < low:
+        snapped = low
+    elif snapped > high:
+        snapped = high
+    return int(round(snapped))
 
 
 class MIoTSpecValueRange:
@@ -193,6 +217,13 @@ class MIoTSpecValueList:
     def get_value_by_description(self, description: str) -> Any:
         for item in self.items:
             if item.description == description:
+                return item.value
+        return None
+
+    def get_value_by_name(self, name: str) -> Any:
+        """Return the value whose spec name matches, or None."""
+        for item in self.items:
+            if item.name == name:
                 return item.value
         return None
 
@@ -614,11 +645,14 @@ class MIoTSpecProperty(_MIoTSpecBase):
         if self.format_ == float:
             return round(value, self.precision)
         if self.format_ == int:
-            if self.value_range is None:
+            if self.value_range is None or not self.value_range.step:
                 return int(round(value))
-            return int(
-                round((value - self.value_range.min_) / self.value_range.step) *
-                self.value_range.step + self.value_range.min_)
+            return _align_int_to_range(
+                value,
+                origin=self.value_range.min_,
+                step=self.value_range.step,
+                low=min(self.value_range.min_, self.value_range.max_),
+                high=max(self.value_range.min_, self.value_range.max_))
         return value
 
     def dump(self) -> dict:
@@ -1342,7 +1376,12 @@ class MIoTSpecParser:
             cache_result = await self.__cache_get(urn=urn)
             if isinstance(cache_result, dict):
                 _LOGGER.debug('get from cache, %s', urn)
-                return MIoTSpecInstance.load(specs=cache_result)
+                spec_instance = MIoTSpecInstance.load(specs=cache_result)
+                # The cache keeps the conversion from the last rule update.
+                # Apply spec_modify.yaml again so a replaced rule takes
+                # effect on the next start.
+                await self.__apply_spec_modify(spec_instance)
+                return spec_instance
         # Retry three times
         for index in range(3):
             try:
@@ -1391,6 +1430,41 @@ class MIoTSpecParser:
         return await self._storage.save_async(domain=self._DOMAIN,
                                               name=f'{urn}_{self._lang}',
                                               data=data)
+
+    async def __apply_spec_modify(
+            self, spec_instance: MIoTSpecInstance) -> None:
+        """Apply spec_modify.yaml to a spec loaded from cache."""
+        await self._spec_modify.set_spec_async(urn=spec_instance.urn)
+        for service in spec_instance.services:
+            for prop in service.properties:
+                unit = self._spec_modify.get_prop_unit(
+                    siid=service.iid, piid=prop.iid)
+                if unit:
+                    prop.unit = unit
+                expr = self._spec_modify.get_prop_expr(
+                    siid=service.iid, piid=prop.iid)
+                if expr:
+                    prop.expr = expr
+                icon = self._spec_modify.get_prop_icon(
+                    siid=service.iid, piid=prop.iid)
+                if icon:
+                    prop.icon = icon
+                access = self._spec_modify.get_prop_access(
+                    siid=service.iid, piid=prop.iid)
+                if access:
+                    prop.access = access
+                format_ = self._spec_modify.get_prop_format(
+                    siid=service.iid, piid=prop.iid)
+                if format_:
+                    prop.format_ = format_
+                value_range = self._spec_modify.get_prop_value_range(
+                    siid=service.iid, piid=prop.iid)
+                if value_range:
+                    prop.value_range = value_range
+                name = self._spec_modify.get_prop_name(
+                    siid=service.iid, piid=prop.iid)
+                if name:
+                    prop.name = name
 
     async def __get_instance(self, urn: str) -> Optional[dict]:
         return await MIoTHttp.get_json_async(
